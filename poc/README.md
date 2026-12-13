@@ -1,5 +1,7 @@
 # PoC: MLflow dev → staging → prod + GenAI (Databricks Free Edition)
 
+> **Empieza por aquí:** [`learn/mlflow_step_by_step`](learn/mlflow_step_by_step.py) explica MLflow paso a paso siguiendo tu propio flujo (feature table → pipeline de Spark → MLflow), con cada concepto explicado antes del código. Cuando lo tengas claro, sigue con los notebooks de abajo.
+
 Caso de energía: predecir si un **transformador** fallará en los próximos 30 días a partir de sus sensores, y un **asistente de mantenimiento** (RAG) que responde con los manuales.
 
 Probado en local de principio a fin (MLflow 3.18, con Spark y Databricks simulados): entrenar, gate, promover dev→staging→prod con aprobación, inferencia, incidente y rollback. El notebook GenAI se probó con un LLM simulado. Los jueces LLM y las llamadas al modelo solo funcionan dentro de Databricks.
