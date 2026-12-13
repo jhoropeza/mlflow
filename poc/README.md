@@ -59,6 +59,6 @@ Después de cada paso, abre **Catalog → workspace → (schema) → Models** y 
 - *"The approval tag plays the role of the MLflow 3 deployment job's approval step."*
 - *"The PSI check is what Lakehouse Monitoring does for you on a schedule, with alerts on top."*
 
-## Siguiente paso opcional
+## Con Asset Bundle (recomendado)
 
-Convertir esto en un **Asset Bundle** (`databricks.yml` con targets dev/staging/prod y los notebooks como jobs) y desplegarlo con el CLI. Ejemplo en la sección 6 de la guía de entrevista.
+En vez de ejecutar los notebooks a mano, despliégalos como jobs con `databricks.yml` (targets dev/staging/prod). Los pasos y los comandos uno a uno están en [BUNDLE.md](BUNDLE.md).

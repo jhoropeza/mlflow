@@ -1,0 +1,134 @@
+# Databricks Asset Bundle for the MLOps PoC.
+# One file describes the jobs; each target (dev / staging / prod) deploys them with its own settings.
+#
+#   databricks bundle validate -t dev
+#   databricks bundle deploy   -t dev
+#   databricks bundle run      train_job -t dev
+#
+# Free Edition has a single workspace and catalog, so all three targets point to the same workspace
+# and the environment is the schema (workspace.dev / workspace.staging / workspace.prod).
+# In a company each target would usually have its own workspace `host` and catalog.
+
+bundle:
+  name: transformer-failure-mlops
+
+variables:
+  env:
+    description: Environment schema the notebooks read from and write to.
+    default: dev
+  from_env:
+    description: Environment the promotion job copies the champion from.
+    default: dev
+
+# No workspace host here: the CLI uses the profile you create with `databricks auth login`.
+# In a company each target would set its own:  workspace: { host: https://... }
+
+resources:
+  jobs:
+    # Train a challenger, then run the quality gate in the same environment.
+    train_job:
+      name: poc-train-${var.env}
+      parameters:
+        - name: n_estimators
+          default: "100"
+      tasks:
+        - task_key: train
+          notebook_task:
+            notebook_path: ./notebooks/01_train.py
+            base_parameters:
+              env: ${var.env}
+              n_estimators: "{{job.parameters.n_estimators}}"
+        - task_key: quality_gate
+          depends_on:
+            - task_key: train
+          notebook_task:
+            notebook_path: ./notebooks/02_validate_and_promote.py
+            base_parameters:
+              env: ${var.env}
+
+targets:
+  dev:
+    # development mode: resources are prefixed with "[dev your_name]" and schedules are paused.
+    mode: development
+    default: true
+    variables:
+      env: dev
+    resources:
+      jobs:
+        # Run once: creates the dev, staging and prod schemas and their data.
+        setup_job:
+          name: poc-setup
+          tasks:
+            - task_key: setup
+              notebook_task:
+                notebook_path: ./notebooks/00_setup.py
+
+  staging:
+    variables:
+      env: staging
+      from_env: dev
+    resources:
+      jobs:
+        # Copy dev@champion into staging as challenger, then gate it with staging data.
+        promote_job:
+          name: poc-promote-dev-to-staging
+          tasks:
+            - task_key: promote
+              notebook_task:
+                notebook_path: ./notebooks/03_promote_across_envs.py
+                base_parameters:
+                  from_env: ${var.from_env}
+                  approved_by: ""
+            - task_key: quality_gate
+              depends_on:
+                - task_key: promote
+              notebook_task:
+                notebook_path: ./notebooks/02_validate_and_promote.py
+                base_parameters:
+                  env: ${var.env}
+
+  prod:
+    # production mode: stricter checks (e.g. no local-only changes); in a company prod runs as a service principal:
+    #   run_as:
+    #     service_principal_name: <application-id>
+    mode: production
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/prod
+    variables:
+      env: prod
+      from_env: staging
+    resources:
+      jobs:
+        # Copy staging@champion into prod. Needs a human: pass approved_by when you run it.
+        promote_job:
+          name: poc-promote-staging-to-prod
+          parameters:
+            - name: approved_by
+              default: ""
+          tasks:
+            - task_key: promote
+              notebook_task:
+                notebook_path: ./notebooks/03_promote_across_envs.py
+                base_parameters:
+                  from_env: ${var.from_env}
+                  approved_by: "{{job.parameters.approved_by}}"
+            - task_key: quality_gate
+              depends_on:
+                - task_key: promote
+              notebook_task:
+                notebook_path: ./notebooks/02_validate_and_promote.py
+                base_parameters:
+                  env: ${var.env}
+
+        # Batch scoring with @champion. Scheduled daily, but paused to save Free Edition quota:
+        # change pause_status to UNPAUSED to turn it on.
+        inference_job:
+          name: poc-batch-inference
+          schedule:
+            quartz_cron_expression: "0 0 6 * * ?"
+            timezone_id: Europe/Madrid
+            pause_status: PAUSED
+          tasks:
+            - task_key: score
+              notebook_task:
+                notebook_path: ./notebooks/04_batch_inference.py
