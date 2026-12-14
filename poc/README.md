@@ -30,6 +30,7 @@ Probado en local de principio a fin (MLflow 3.18, con Spark y Databricks simulad
 | 12 | `05_incident_drift_rollback` | — | Drift por ola de calor (PSI), un modelo malo llega a prod y **rollback** en un comando |
 | 13 | `04_batch_inference` | — | Comprueba que vuelve a usar la versión buena |
 | 14 | `06_genai_rag_eval` | llm_endpoint | RAG con tracing, Prompt Registry, `mlflow.genai.evaluate` y promoción del prompt |
+| 15 | `07_genai_agent_tools_deploy` | llm_endpoint, embedding_endpoint | Agente real (`ResponsesAgent` en `agent.py`) con tools: Vector Search sobre los manuales y una función SQL de Unity Catalog; registro en UC, champion vs challenger y `agents.deploy()` |
 
 Después de cada paso, abre **Catalog → workspace → (schema) → Models** y mira versiones, aliases y tags. Y en **Experiments** mira los runs y, en el 06, la pestaña **Traces**.
 
