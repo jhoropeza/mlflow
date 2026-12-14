@@ -380,7 +380,89 @@ display(spark.table(PREDICTIONS_TABLE))
 
 # MAGIC %md
 # MAGIC ---
-# MAGIC ## Recap: the whole flow in 10 lines
+# MAGIC ## Step 11 · Champion vs Challenger: should the new model replace the old one?
+# MAGIC
+# MAGIC > **What is this?** You trained a new model. Is it better than the one in production? You never just replace it: you compare.
+# MAGIC > - **Champion** = the version production uses now (`@champion`).
+# MAGIC > - **Challenger** = the new version that wants the job (`@challenger`).
+# MAGIC >
+# MAGIC > **The golden rule:** compare both on **the same data**. If each model is scored on a different test set, the comparison means nothing.
+# MAGIC > **The decision:** the challenger wins only if its error is lower (MAE, RMSE) and its R² is not worse. Then `@champion` moves to it. If not, nothing changes.
+# MAGIC >
+# MAGIC > Steps: train a new model → log + register it (version 2) → alias `@challenger` → load **both** by alias → score both on the same test set → decide → move the alias (or not).
+
+# COMMAND ----------
+
+# 1. Train a different model: fewer, deeper trees (the "challenger")
+challenger_pipeline = Pipeline(stages=pipeline.getStages()[:-1] + [
+    RandomForestRegressor(featuresCol="features", labelCol=LABEL, numTrees=10, maxDepth=10, seed=42)
+])
+
+with mlflow.start_run(run_name="rf_demand_challenger") as run:
+    challenger_model = challenger_pipeline.fit(train_df)
+    mlflow.log_params({"model": "RandomForestRegressor", "numTrees": 10, "maxDepth": 10})
+    mlflow.spark.log_model(spark_model=challenger_model, artifact_path="model",
+                           signature=signature, dfs_tmpdir=TMP_VOLUME)
+    challenger_run_id = run.info.run_id
+
+# 2. Register it (new version) and put the "challenger" sticky note on it
+challenger_version = mlflow.register_model(f"runs:/{challenger_run_id}/model", MODEL_NAME).version
+client.set_registered_model_alias(MODEL_NAME, "challenger", challenger_version)
+print(f"challenger = version {challenger_version}")
+
+# COMMAND ----------
+
+# 3. Load BOTH models by alias and score them on the SAME test set
+def score(alias: str) -> dict:
+    model = mlflow.spark.load_model(f"models:/{MODEL_NAME}@{alias}", dfs_tmpdir=TMP_VOLUME)
+    preds = model.transform(test_df)
+    ev = lambda m: RegressionEvaluator(labelCol=LABEL, predictionCol="prediction", metricName=m).evaluate(preds)
+    return {"mae": ev("mae"), "rmse": ev("rmse"), "r2": ev("r2")}
+
+champion_scores = score("champion")
+challenger_scores = score("challenger")
+
+comparison = pd.DataFrame({"champion": champion_scores, "challenger": challenger_scores}).round(3)
+print(comparison)
+
+# COMMAND ----------
+
+# 4. Decide and move the alias (the client: the versions already exist)
+champion_version = client.get_model_version_by_alias(MODEL_NAME, "champion").version
+
+challenger_wins = (
+    challenger_scores["mae"] < champion_scores["mae"]
+    and challenger_scores["rmse"] < champion_scores["rmse"]
+    and challenger_scores["r2"] >= champion_scores["r2"]
+)
+
+if challenger_wins:
+    # remember who was champion before, so we can roll back later
+    client.set_model_version_tag(MODEL_NAME, challenger_version, "previous_champion", str(champion_version))
+    client.set_registered_model_alias(MODEL_NAME, "champion", challenger_version)
+    print(f"PROMOTED: @champion moves from v{champion_version} to v{challenger_version}")
+else:
+    print(f"REJECTED: @champion stays on v{champion_version}; v{challenger_version} is not better")
+
+client.set_model_version_tag(MODEL_NAME, challenger_version, "decision", "promoted" if challenger_wins else "rejected")
+client.delete_registered_model_alias(MODEL_NAME, "challenger")   # the contest is over
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC **Rollback** (if the new champion misbehaves in production) is one line, moving the sticky note back:
+# MAGIC ```python
+# MAGIC client.set_registered_model_alias(MODEL_NAME, "champion", previous_version)
+# MAGIC ```
+# MAGIC The batch inference job (Step 10) loads `@champion`, so its next run uses whichever version the alias points to. No code changes.
+# MAGIC
+# MAGIC **Say it in English:** *"A new model is registered as the challenger. I load the champion and the challenger by alias and score both on the same held-out data. The champion alias only moves if the challenger has lower MAE and RMSE and an R² that is at least as good. I keep the previous champion in a tag, so a rollback is one command."*
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ---
+# MAGIC ## Recap: the whole flow in 11 lines
 # MAGIC
 # MAGIC | # | Step | Code | Who |
 # MAGIC |---|---|---|---|
@@ -394,7 +476,8 @@ display(spark.table(PREDICTIONS_TABLE))
 # MAGIC | 8 | Register | `mlflow.register_model("runs:/<id>/model", name)` → version | `mlflow` |
 # MAGIC | 9 | Alias | `client.set_registered_model_alias(name, "champion", v)` | `client` |
 # MAGIC | 10 | Batch inference | `mlflow.spark.load_model("models:/name@champion")` → `transform` → save | `mlflow` + Spark |
+# MAGIC | 11 | Champion vs challenger | load both by alias → score on the same test set → `client.set_registered_model_alias(name, "champion", winner)` | `mlflow` + `client` |
 # MAGIC
 # MAGIC **Say it in English (30 seconds):** *"I build a feature table in Unity Catalog, create a training set with feature lookups, and train a Spark ML pipeline that includes imputation and encoding. I evaluate it with MAE, RMSE and R². Then I log the run to MLflow with params, metrics and the model with its signature, register it in Unity Catalog, and point the champion alias to it. The batch inference job always loads the champion, so promoting or rolling back is just moving the alias."*
 # MAGIC
-# MAGIC **Next:** run this notebook a second time with `NUM_TREES = 10`. You'll get **version 2**. Compare its metrics with version 1 in the Experiments page, and decide whether to move `@champion`. That decision is exactly what the `poc/notebooks/02_validate_and_promote` notebook automates.
+# MAGIC **Practice:** change the challenger in Step 11 (e.g. `numTrees=100, maxDepth=8`) and run Step 11 again. Watch the versions and aliases change in **Catalog → workspace → learn → Models**.
