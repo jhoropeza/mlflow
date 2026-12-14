@@ -256,3 +256,28 @@ else:
 #     embedding_source_column="text", embedding_model_endpoint_name="databricks-gte-large-en",
 # )
 # index.similarity_search(query_text="how do I change the oil?", columns=["chunk_id", "text"], num_results=2)
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ---
+# MAGIC ## Recap: the GenAI flow in 12 lines
+# MAGIC
+# MAGIC | # | Step | Code | Who |
+# MAGIC |---|---|---|---|
+# MAGIC | 1 | Knowledge base | manual chunks → `saveAsTable` (Delta) | Spark |
+# MAGIC | 2 | LLM access | `w.serving_endpoints.get_open_ai_client()` → `chat.completions.create(model=endpoint, ...)` | Databricks SDK + Foundation Model APIs |
+# MAGIC | 3 | Tracing | `mlflow.openai.autolog()` + `@mlflow.trace(span_type="AGENT")` | `mlflow` |
+# MAGIC | 4 | Retriever | `@mlflow.trace(span_type="RETRIEVER")` returning `Document`s (in prod: Vector Search `similarity_search`) | `mlflow` + Vector Search |
+# MAGIC | 5 | Register prompt | `mlflow.genai.register_prompt(name, template)` → version | `mlflow` |
+# MAGIC | 6 | Use prompt by alias | `mlflow.genai.load_prompt("prompts:/name@production").format(...)` | `mlflow` |
+# MAGIC | 7 | Assistant | retrieve → `prompt.format(context, question)` → LLM | your code |
+# MAGIC | 8 | Evaluation dataset | `[{"inputs": {...}, "expectations": {"expected_facts": [...]}}]` | you + domain experts |
+# MAGIC | 9 | Scorers | `@scorer` (code rule) + `Correctness`, `RelevanceToQuery`, `RetrievalGroundedness`, `Guidelines` | `mlflow` (LLM judges) |
+# MAGIC | 10 | Evaluate | `mlflow.genai.evaluate(data, predict_fn, scorers)` → `result.metrics` | `mlflow` |
+# MAGIC | 11 | Champion vs challenger | evaluate both prompt versions on the same data → `mlflow.genai.set_prompt_alias(name, "production", winner)` | `mlflow` |
+# MAGIC | 12 | To production | log the agent → register in UC → `agents.deploy()` → same scorers on production traces | `mlflow` + Mosaic AI |
+# MAGIC
+# MAGIC **Same idea as classic ML:** prompt aliases work like model aliases, `mlflow.genai.evaluate` plays the role of `RegressionEvaluator`, and the scorers replace MAE/RMSE/R².
+# MAGIC
+# MAGIC **Say it in English (30 seconds):** *"I build the assistant as a RAG: manual chunks in a Delta table indexed with Vector Search, a retriever, and an LLM from the Foundation Model APIs. Everything is traced with MLflow, so for each answer I can see which chunks were used. Prompts are versioned in the Prompt Registry with aliases. A new prompt or agent version is the challenger: I evaluate it against production on the same evaluation set with mlflow.genai.evaluate, using code scorers and LLM judges for correctness and groundedness, and only then move the production alias. The agent is registered in Unity Catalog, deployed with agents.deploy, and monitored with the same scorers on production traces."*
